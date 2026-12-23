@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SQLite editor</title>
+<meta name="description" content="Open, query and edit SQLite databases in the browser. Nothing is sent anywhere.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data:; connect-src 'self' blob:; base-uri 'none'">
+<link rel="icon" href="favicon.svg">
+<link rel="stylesheet" href="style.css?v=28f783362d">
+<script src="wasm_exec.js" defer></script>
+<script src="start.js" type="module"></script>
+</head>
+<body>
+<div id="app" data-phase="starting">
+  <header>
+    <button id="menu" type="button" class="icon" aria-label="Tables"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+    <h1 id="name">SQLite editor</h1>
+    <span id="state"></span>
+    <button id="new" type="button">New</button>
+    <button id="open" type="button">Open…</button>
+    <button id="save" type="button" class="primary">Download</button>
+    <input id="file" type="file" hidden>
+  </header>
+  <aside id="side" aria-label="Tables">
+    <ul id="tables"></ul>
+    <p id="notables">No tables yet. Create one:<br><code>CREATE TABLE note (id INTEGER PRIMARY KEY, text)</code></p>
+  </aside>
+  <main>
+    <section id="query" aria-label="SQL">
+      <div id="editor"><pre id="colors" aria-hidden="true"></pre><textarea id="sql" aria-label="SQL" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" placeholder="SELECT …"></textarea></div>
+      <div class="bar">
+        <button id="run" type="button" class="primary" title="Ctrl+Enter: the statement at the cursor, or the selection">Run</button>
+        <button id="runall" type="button" title="Ctrl+Shift+Enter">Run all</button>
+        <button id="stop" type="button">Stop</button>
+        <button id="history" type="button">History</button>
+        <ul id="suggestions" aria-label="Suggestions"></ul>
+      </div>
+    </section>
+    <section id="results" aria-label="Results">
+      <div class="bar">
+        <strong id="title"></strong>
+        <span id="message" role="status"></span>
+        <span class="tools">
+          <input id="filter" type="search" placeholder="Filter rows" aria-label="Filter rows">
+          <button id="add" type="button">Add row</button>
+          <button id="delete" type="button">Delete row</button>
+          <button id="structure" type="button">Structure</button>
+          <button id="csv" type="button">CSV</button>
+          <button id="json" type="button">JSON</button>
+        </span>
+      </div>
+      <div id="grid"></div>
+      <div id="welcome">
+        <h2>Drop a SQLite file here</h2>
+        <p>It stays on this device: SQLite runs in this page, and nothing is sent anywhere. Your file is not changed, download the new one when you are done.</p>
+        <p><button id="open2" type="button" class="primary">Open a file…</button> <button id="sample" type="button">Try with an example</button></p>
+      </div>
+    </section>
+  </main>
+</div>
+
+<dialog id="cell" aria-labelledby="cell-title">
+  <form id="cellform">
+    <h2 id="cell-title"></h2>
+    <textarea id="value" rows="8" spellcheck="false" aria-label="Value"></textarea>
+    <label id="nulllabel"><input id="isnull" type="checkbox"> NULL</label>
+    <p id="cellerror" class="error" role="alert"></p>
+    <p class="buttons"><button id="saveblob" type="button">Save the content…</button><button id="closecell" type="button">Close</button><button id="setcell" class="primary">Save</button></p>
+  </form>
+</dialog>
+<dialog id="insert" aria-labelledby="insert-title">
+  <form id="insertform">
+    <h2 id="insert-title">Add a row</h2>
+    <ul id="fields"></ul>
+    <p id="inserterror" class="error" role="alert"></p>
+    <p class="buttons"><button id="closeinsert" type="button">Close</button><button class="primary">Add</button></p>
+  </form>
+</dialog>
+<dialog id="text" aria-labelledby="text-title">
+  <h2 id="text-title"></h2>
+  <pre id="textbody"></pre>
+  <ul id="past"></ul>
+  <form method="dialog" class="buttons"><button>Close</button></form>
+</dialog>
+</body>
+</html>

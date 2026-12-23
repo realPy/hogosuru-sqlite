@@ -1,0 +1,202 @@
+<!doctype html><meta charset="utf-8"><body style="margin:0"><script type="module">
+const log = [], t0 = performance.now();
+const note = (s) => log.push(`${((performance.now() - t0) / 1000).toFixed(1)}s ${s}`);
+const done = (s) => fetch("/done", { method: "POST", body: [...log, s].join("\n") });
+addEventListener("error", (e) => done("FAILED " + (e.error?.stack ?? e.message)));
+addEventListener("unhandledrejection", (e) => done("FAILED " + (e.reason?.stack ?? e.reason)));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const f = document.createElement("iframe");
+f.style = "display:block;border:0;width:1280px;height:800px";
+f.src = "/app/index.html";
+document.body.append(f);
+const $ = (s) => f.contentDocument?.querySelector(s), all = (s) => [...f.contentDocument.querySelectorAll(s)];
+const W = () => f.contentWindow;
+const state = () => `phase ${$("#app")?.dataset.phase}, message "${$("#message")?.textContent}", state "${$("#state")?.textContent}", grid ${JSON.stringify(grid().slice(0, 4))}`;
+const until = async (what, g, ms = 8000) => {
+  for (const end = performance.now() + ms; performance.now() < end; await sleep(15)) { const v = g(); if (v) return v; }
+  throw new Error("timeout: " + what + "\n" + state());
+};
+const check = (ok, what) => { if (!ok) throw new Error(what + "\n" + state()); };
+const grid = () => all("#grid tbody tr").map((r) => [...r.children].map((c) => c.textContent));
+const row = (n) => all("#grid tbody tr").find((r) => r.children[0].textContent === String(n));
+const message = () => $("#message").textContent;
+const key = (e, key, more = {}) => e.dispatchEvent(new (W().KeyboardEvent)("keydown", { key, bubbles: true, cancelable: true, ...more }));
+const write = (text, at = text.length, to = at) => {
+  const e = $("#sql"); e.focus(); e.value = text; e.setSelectionRange(at, to);
+  e.dispatchEvent(new (W().InputEvent)("input", { bubbles: true }));
+};
+const run = async (text, at, to) => { write(text, at, to); key($("#sql"), "Enter", { ctrlKey: true }); await sleep(20); await until("running", () => $("#app").dataset.busy === "false" && message() !== "Running…"); };
+const entry = (name) => all("#tables .entry").find((b) => b.firstElementChild.textContent === name);
+const open = async (blob, name) => {
+  const d = new (W().DataTransfer)(); d.items.add(new (W().File)([blob], name));
+  $("#file").files = d.files; $("#file").dispatchEvent(new (W().Event)("change"));
+};
+const input = (e, v) => { e.value = v; e.dispatchEvent(new (W().InputEvent)("input", { bubbles: true })); };
+const cell = (n, c) => row(n)?.children[c + 1];
+const dbl = (e) => e.dispatchEvent(new (W().MouseEvent)("dblclick", { bubbles: true }));
+// Any error printed by the page fails the test.
+const printed = [];
+// What the page gives to download.
+const saves = [];
+const watch = () => {
+  for (const kind of ["error", "log"]) { const old = W().console[kind]; W().console[kind] = (...a) => { printed.push(a.join(" ")); old.apply(W().console, a); }; }
+  const create = W().URL.createObjectURL;
+  const blobs = new Map();
+  W().URL.createObjectURL = (b) => { const u = create.call(W().URL, b); blobs.set(u, b); return u; };
+  W().HTMLAnchorElement.prototype.click = function () { saves.push([this.download, blobs.get(this.href)]); };
+};
+
+await until("welcome", () => $("#app")?.dataset.phase === "welcome", 20000);
+watch();
+check($("#welcome").checkVisibility() && !$("#grid").checkVisibility() && !$("aside").checkVisibility(), "welcome");
+$("#sample").click();
+await until("sample", () => entry("artist") && row(1));
+check($("#title").textContent && !$("#welcome").checkVisibility() && $("#sql").value.startsWith("SELECT"), "sample shown");
+$("#run").click();
+await until("query of the sample", () => /5 rows/.test(message()));
+check($("#grid thead").textContent.includes("listenings"), "columns");
+check(all("#colors .keyword").length > 5 && $("#colors").textContent === $("#sql").value + "\n", "colors");
+if (new URLSearchParams(location.search).has("shot")) { await sleep(200); await done("ALL GOOD"); await new Promise(() => {}); }
+note("sample");
+
+await open(await (await fetch("fixture.db")).blob(), "fixture.db");
+await until("fixture", () => $("#name").textContent === "fixture.db" && entry("many"));
+check(/WAL/.test(message()), "WAL told");
+entry("many").click();
+await until("many", () => /20.000 rows/.test(message()) && row(1));
+check(all("#grid tbody tr").length < 80, "too many rows drawn: " + all("#grid tbody tr").length);
+const scroll = () => $("#grid .scroll");
+scroll().scrollTop = 1e9;
+await until("the end", () => row(20000)?.children[2].textContent === "row 20000");
+const rect = row(20000).getBoundingClientRect(), box = scroll().getBoundingClientRect();
+check(rect.bottom <= box.bottom + 1 && rect.bottom > box.bottom - 40, `last row at ${rect.bottom} in ${box.bottom}`);
+scroll().scrollTop = 5000 * 28;
+await until("the middle", () => row(5001)?.children[2].textContent === "row 5001");
+note("20000 rows scrolled");
+
+// Sorted by a column: down, then as before.
+const head = (n) => all("#grid thead button")[n];
+head(3).click(); await until("sorted", () => head(3).textContent === "↑ n" && row(1)?.children[2].textContent === "row 100");
+head(3).click(); await until("sorted down", () => head(3).textContent === "↓ n" && row(1)?.children[2].textContent === "row 99");
+input($("#filter"), "row 1999");
+await until("filtered", () => /^11 rows/.test(message()) && grid().length === 11);
+note("sort and filter");
+
+// Changing a cell keeps the place.
+entry("many").click();
+await until("all", () => /20.000 rows/.test(message()) && $("#filter").value === "");
+scroll().scrollTop = 1000 * 28;
+await until("row 1005", () => row(1005)?.children[2].textContent === "row 1005");
+cell(1005, 1).click(); dbl(cell(1005, 1));
+await until("the value", () => $("#cell").open && $("#value").value === "row 1005");
+input($("#value"), "changed\nhere"); key($("#value"), "Enter");
+await until("changed", () => !$("#cell").open && row(1005)?.children[2].textContent === "changed\nhere");
+check(Math.abs(scroll().scrollTop - 28000) < 5, "the place was lost");
+await until("modified", () => $("#state").textContent.startsWith("Modified"));
+// NOT NULL is refused, and told in the window.
+dbl(cell(1005, 1)); await until("again", () => $("#cell").open);
+$("#isnull").click(); $("#setcell").click();
+await until("refused", () => /NOT NULL/.test($("#cellerror").textContent));
+$("#closecell").click();
+note("cell changed");
+
+// Keyboard in the grid.
+scroll().focus(); key(scroll(), "Home", { ctrlKey: true });
+await until("first row", () => row(1)?.classList.contains("current"));
+key(scroll(), "ArrowDown"); key(scroll(), "ArrowRight");
+check($("#grid td.picked").textContent === "row 2", "picked " + $("#grid td.picked")?.textContent);
+key(scroll(), "Enter"); await until("open by the keyboard", () => $("#cell").open && $("#value").value === "row 2");
+$("#closecell").click();
+key(scroll(), "End", { ctrlKey: true }); await until("last row", () => row(20000)?.classList.contains("current"));
+
+// Deleting asks for a second click; adding.
+$("#delete").click(); check($("#delete").textContent === "Delete row 20000?", "asks");
+key(scroll(), "ArrowUp"); check($("#delete").textContent === "Delete row", "cancelled by another row");
+$("#delete").click(); $("#delete").click();
+await until("deleted", () => /19.999 rows/.test(message()));
+$("#add").click(); await until("fields", () => $("#insert").open && all("#fields input").length === 3);
+$("#insertform").requestSubmit(); await until("label required", () => /NOT NULL/.test($("#inserterror").textContent));
+input(all("#fields input")[1], "new one"); $("#insertform").requestSubmit();
+await until("added", () => !$("#insert").open && /20.000 rows/.test(message()));
+note("rows deleted and added");
+
+// Odd names, blobs and views.
+entry('odd "name').click();
+await until("odd", () => $("#title").textContent === 'odd "name' && cell(1, 4)?.textContent === "3 bytes");
+check(cell(1, 5).className === "n" && cell(1, 2).textContent === "9223372036854775807", "values");
+dbl(cell(1, 4)); await until("blob", () => $("#cell").open && $("#value").value === "00ff10");
+check($("#saveblob").checkVisibility() && !$("#setcell").checkVisibility(), "a blob is only saved");
+$("#saveblob").click(); check(saves.at(-1)[1].size === 3, "blob saved"); $("#closecell").click();
+entry("few").click();
+await until("view", () => /3 rows · read only/.test(message()));
+check(!$("#add").checkVisibility(), "a view changed");
+all("#tables .fold")[0].click();
+await until("columns", () => entry("label") && entry("many_n"));
+$("#structure").click(); await until("structure", () => $("#text").open && $("#textbody").textContent.startsWith("CREATE VIEW")); $("#text").close();
+note("names, blobs, views");
+
+// Statements: the one at the cursor, the selection, all; errors at their place.
+await run("SELECT 1 AS one;\nSELECT 2 AS two", 3);
+check(head(1).textContent === "one", "the first one");
+await run("SELECT 1 AS one;\nSELECT 2 AS two");
+check(head(1).textContent === "two", "the second one");
+await run("SELECT 1, 2 AS b", 0, 8);
+check(all("#grid thead button").length === 2, "the selection");
+await run("SELECT 'é😀';\n\nSELECT nope\nFROM many");
+check(/^Line 3: no such column: nope/.test(message()) && $("#message").className === "failed", "error");
+check($("#sql").selectionStart === "SELECT 'é😀';\n\nSELECT ".length, "cursor at the error: " + $("#sql").selectionStart);
+write("CREATE TABLE fresh(a, b);\nINSERT INTO fresh VALUES (1, '<b>x</b>'), (NULL, 2.0)"); $("#runall").click();
+await until("both", () => /2 rows changed · 2 statements/.test(message()) && entry("fresh"));
+await run("SELECT * FROM fresh");
+check(cell(1, 1).textContent === "<b>x</b>" && cell(2, 0).className === "n", "text stays text");
+// After an error, what is shown is still there, or up to date.
+await run("SELECT id FROM many WHERE id <= 5000"); await run("SELECT 1; SELECT nope", 0, 99);
+scroll().scrollTop = 1e9; await until("the previous result", () => cell(5000, 0)?.textContent === "5000");
+entry("fresh").click(); await until("fresh", () => $("#title").textContent === "fresh" && row(2) && !row(3));
+await run("INSERT INTO fresh VALUES (3, 3); SELECT nope", 0, 99); check(row(3) && /nope/.test(message()), "the table is not read again");
+await run("DELETE FROM fresh WHERE a = 3"); check(!row(3) && /^1 row changed/.test(message()), "deleted by a statement");
+await run("CREATE TABLE gone(x)"); entry("gone").click(); await until("gone", () => $("#title").textContent === "gone");
+await run("DROP TABLE gone"); check($("#title").textContent === "" && !entry("gone"), "a table dropped is still shown");
+await run("BEGIN"); check($("#state").textContent === "Transaction open", "transaction");
+$("#save").click(); await until("not saved", () => /COMMIT/.test(message()));
+await run("COMMIT");
+note("statements");
+
+// Stopping.
+write("WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM s) SELECT count(*) FROM s"); key($("#sql"), "Enter", { ctrlKey: true });
+await sleep(400); check($("#stop").checkVisibility() && $("#run").disabled, "stop shown"); $("#stop").click();
+await until("stopped", () => message().endsWith("Stopped"), 3000);
+await run("SELECT count(*) FROM many"); check(cell(1, 0).textContent === "20000", "the database is still there");
+note("stopped");
+
+// Suggestions.
+const chips = () => all("#suggestions button").map((b) => b.textContent);
+write("SELECT * FROM "); check(chips().includes("fresh") && chips().includes('"odd ""name"'), "tables suggested: " + chips());
+write("SELECT m.la FROM many m", 11); check(chips()[0] === "label", "column suggested: " + chips());
+key($("#sql"), "Tab"); check($("#sql").value === "SELECT m.label FROM many m" && $("#sql").selectionStart === 14 && chips().length === 0, "accepted: " + $("#sql").value);
+f.contentDocument.execCommand("undo"); check($("#sql").value === "SELECT m.la FROM many m", "undone: " + $("#sql").value);
+$("#history").click(); await until("history", () => $("#text").open && all("#past button").length > 5);
+check(all("#past button")[0].textContent === "SELECT count(*) FROM many", "last one first");
+all("#past button")[0].click(); check($("#sql").value.endsWith(";\n\nSELECT count(*) FROM many"), "taken from the history");
+note("suggestions and history");
+
+// Exports, and the database downloaded then opened again.
+await run("SELECT * FROM fresh"); $("#csv").click(); await until("csv", () => saves.at(-1)[0] === "result.csv");
+check(await saves.at(-1)[1].text() === "a,b\r\n1,<b>x</b>\r\n,2.0\r\n", "csv: " + await saves.at(-1)[1].text());
+$("#save").click(); await until("saved", () => saves.at(-1)[0] === "fixture.db"); await until("not modified", () => $("#state").textContent === "");
+await open(saves.at(-1)[1], "again.db"); await until("again", () => $("#name").textContent === "again.db" && entry("fresh"));
+await open(new Blob(["hello world, not a database"]), "x.txt"); await until("refused", () => /not a SQLite/.test(message()));
+check(entry("fresh"), "the database stays");
+note("saved and opened again");
+// Many rows: the height is limited, the last one is still reached.
+await run("WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM s WHERE i < 450000) SELECT i FROM s");
+check(/450.000 rows/.test(message()), "many rows"); scroll().scrollTop = 1e9;
+await until("the last of 450000", () => cell(450000, 0)?.textContent === "450000");
+check(row(450000).getBoundingClientRect().bottom <= scroll().getBoundingClientRect().bottom + 1, "the last row is hidden");
+key(scroll(), "Home", { ctrlKey: true }); scroll().focus();
+for (let i = 0; i < 60; i++) key(scroll(), "ArrowDown");
+check($("#grid td.picked")?.textContent === "61", "keyboard in many rows: " + $("#grid td.picked")?.textContent);
+note("450000 rows");
+check(printed.length === 0, "printed: " + printed.join("\n"));
+done("ALL GOOD");
+</script>

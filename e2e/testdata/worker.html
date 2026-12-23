@@ -1,0 +1,102 @@
+<!doctype html><meta charset="utf-8"><script type="module">
+const done = (s) => fetch("/done", { method: "POST", body: s });
+addEventListener("unhandledrejection", (e) => done("FAILED " + (e.reason?.stack ?? e.reason)));
+addEventListener("error", (e) => done("FAILED " + (e.error?.stack ?? e.message)));
+const w = new Worker("/app/db.js", { type: "module" });
+w.onerror = (e) => done("FAILED worker " + e.message);
+let last = 0; const waiting = new Map();
+const un = (s) => s.replace(/\x10([pru])/g, (_, c) => ({ p: "\x10", r: "\x1e", u: "\x1f" })[c]);
+w.onmessage = ({ data: [id, status, text, value] }) => {
+  const [ok, ko] = waiting.get(id); waiting.delete(id);
+  if (status === "error") ko(Object.assign(new Error(text), { offset: value }));
+  else ok(Object.assign(text ? text.split("\x1e").slice(0, -1).map((r) => r.split("\x1f").slice(0, -1).map(un)) : [], { value }));
+};
+const call = (op, ...args) => new Promise((ok, ko) => { waiting.set(++last, [ok, ko]); w.postMessage([last, op, ...args]); });
+const eq = (a, b, what) => { a = JSON.stringify(a); b = JSON.stringify(b); if (a !== b) throw new Error(`${what}: got ${a}, want ${b}`); };
+const refuses = async (p, re, what) => { try { await p; } catch (e) { if (!re.test(e.message)) throw new Error(what + ": " + e.message); return e; } throw new Error(what + " accepted"); };
+
+const file = await (await fetch("fixture.db")).blob();
+eq(await call("open", file), [["1"]], "WAL told");
+const schema = await call("schema");
+eq(schema.filter((r) => r[0] === "table").map((r) => [r[1], r[2]]), [["many", "table"], ["odd \"name", "table"], ["pair", "table"], ["few", "view"]], "tables");
+eq(schema.filter((r) => r[0] === "index"), [["index", "many_n", "0", "n"]], "index");
+
+let b = await call("browse", 'odd "name', "", "0", "");
+eq([b[0][0], b[0][2]], ["3", "1"], "browse");
+eq(await call("rows", 0, 10), [
+  ["i1", "tété ☃", "i9223372036854775807", "r1.0", "b3 bytes", "nNULL"],
+  ["i2", "t", "i-5", "r0.1", "nNULL", "tx"],
+  ["i3", "t\x10\x1e\x1f\n", "i0", "nNULL", "b3000 bytes", "r2.5"]], "values");
+const blob = await call("cell", 0, 4);
+eq([blob[0], blob.value.size], [["b", "00ff10", "3"], 3], "blob");
+await call("set", 0, 2, false, "9223372036854775806");
+await call("set", 1, 1, true, "");
+await call("set", 1, 5, false, "12");
+b = await call("browse", 'odd "name', "id", "1", "");
+eq((await call("rows", 1, 2)).map((r) => [r[1], r[2], r[5]]), [["nNULL", "i-5", "i12"], ["tété ☃", "i9223372036854775806", "nNULL"]], "changed and sorted");
+
+// Without rowid.
+await call("browse", "pair", "", "0", "");
+await call("rows", 0, 3);
+await call("set", 1, 2, false, "TWO");
+await call("remove", 2);
+await refuses(call("remove", 2), /not there/, "a row removed twice");
+await call("browse", "pair", "", "0", "tw");
+eq(await call("rows", 0, 3), [["tx", "i2", "tTWO"]], "filter");
+await refuses(call("insert", "a", false, "x", "b", false, "2"), /UNIQUE/, "a key twice");
+await call("insert", "a", false, "z", "b", false, "7");
+await call("browse", "few", "", "0", "");
+await call("rows", 0, 3);
+await refuses(call("set", 0, 1, false, "x"), /cannot be changed/, "a view changed");
+
+// A big table, far.
+b = await call("browse", "many", "n", "1", "");
+eq(b[0][0], "20000", "count");
+eq(await call("rows", 19999, 5), [["i20000", "trow 20000", "i0"]], "last row");
+
+// Statements: several, comments, results, errors with their place.
+let r = await call("run", "-- é\nCREATE TABLE t(x); INSERT INTO t VALUES (1),(2); SELECT x, x*1.0 AS y FROM t; ;", "");
+eq([r[0][0], r[0][1], r[0][3], r.slice(1)], ["3", "2", "2", [["x"], ["y"]]], "run");
+eq(await call("rows", 0, 9), [["i1", "r1.0"], ["i2", "r2.0"]], "result");
+let e = await refuses(call("run", "SELECT 'é☃😀'; SELECT nothing FROM t", ""), /nothing/, "a wrong name");
+eq(e.offset, "SELECT 'é☃😀'; SELECT ".length, "place of the error");
+e = await refuses(call("run", "SELECT 1;\n  -- c\n INSERT INTO many(id, label) VALUES (1, 'x')", ""), /UNIQUE/, "a key twice");
+eq(e.offset, "SELECT 1;\n  -- c\n ".length, "place of the statement failing");
+r = await call("run", "BEGIN; DELETE FROM t", "");
+eq(r[0].slice(-2), ["1", "1"], "transaction open");
+await refuses(call("save"), /transaction/, "saving in a transaction");
+await call("run", "ROLLBACK", "");
+
+// Stopping keeps the database.
+const endless = "WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM s) SELECT count(*) FROM s";
+const url = URL.createObjectURL(new Blob(["x"]));
+const started = performance.now();
+setTimeout(() => URL.revokeObjectURL(url), 700);
+await refuses(call("run", endless, url), /Stopped/, "endless");
+const stop = performance.now() - started;
+if (stop > 2500) throw new Error("stopped after " + stop);
+eq((await call("run", "SELECT count(*) FROM t", ""))[0][3], "1", "alive after a stop");
+eq(await call("rows", 0, 1), [["i2"]], "content after a stop");
+
+// Exports.
+await call("run", `SELECT 1 AS a, 'x,"y' AS a, NULL AS b, '' AS c, 1.0 AS d, x'0f' AS e`, "");
+eq(await (await call("export", "csv")).value.text(), 'a,a,b,c,d,e\r\n1,"x,""y",,"",1.0,0f\r\n', "csv");
+eq(JSON.parse(await (await call("export", "json")).value.text()), [{ a: 1, a_2: 'x,"y', b: null, c: "", d: 1, e: "0f" }], "json");
+await call("browse", "pair", "", "0", "");
+eq(await (await call("export", "csv")).value.text(), "a,b,v\r\nx,1,one\r\nx,2,TWO\r\nz,7,\r\n", "csv of a table");
+
+// Saved, then opened again: larger than before too.
+await call("run", "INSERT INTO t SELECT id FROM many; INSERT INTO t SELECT label || hex(randomblob(500)) FROM many", "");
+const saved = (await call("save")).value;
+eq(await call("open", saved), [["0"]], "opened again");
+await call("run", "PRAGMA integrity_check", "");
+eq(await call("rows", 0, 2), [["tok"]], "integrity");
+await call("browse", "t", "", "0", "");
+eq((await call("run", "SELECT count(*) FROM t", ""), await call("rows", 0, 1)), [["i40002"]], "content saved");
+await refuses(call("open", new Blob(["not a database, really"])), /not a SQLite/, "another file");
+eq(await call("rows", 0, 1), [["i40002"]], "the database stays after a wrong file");
+await call("sample");
+await call("run", "SELECT count(*) FROM top_album", "");
+eq(await call("rows", 0, 1), [["i8"]], "sample");
+done(`stopped in ${stop.toFixed(0)} ms, saved ${saved.size}\nALL GOOD`);
+</script>
