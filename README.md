@@ -54,3 +54,7 @@ go test ./internal/... ./e2e             # e2e needs Chrome
 ```
 
 `e2e/fixture.sh` makes the database of the tests again, with `sqlite3`.
+
+## Preview
+
+https://realpy.github.io/hogosuru-sqlite/index.html
